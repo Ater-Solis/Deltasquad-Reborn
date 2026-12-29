@@ -11,7 +11,7 @@ Delta Squad is a decompilation of *Star Wars: Republic Commando* for the origina
 
 This decompilation is non-matching. The code is meant to compile and behave like the original, and the compiled output does not match the original binary.
 
-This is the `portvita` branch, the PlayStation Vita port. Version 1.0 is the first release. The branch is built on `portmain` and also keeps the macOS build. See [PlayStation Vita port](#playstation-vita-port) to install and play it.
+This is the `portvita` branch, the PlayStation Vita port. The branch is built on `portmain` and also keeps the macOS build. The Vita renderer is a native SceGxm backend (`src/Port/Vita/VitaGxm.cpp`) with Cg shaders compiled by SceShaccCg and compiled ahead of time with Sony's `psp2cgc`; the earlier vitaGL backend (`VitaGfx.cpp`) stays in the tree as a reference only and is not linked. See [PlayStation Vita port](#playstation-vita-port) to install and play it.
 
 > [!IMPORTANT]
 > This repository contains no game files. You need your own copy of the game to build and run the project.
@@ -32,7 +32,7 @@ The other branches (`actor`, `arrays`, `dk`, `karma`, `loadmap`, `meshanim`, `qh
 ### Requirements
 
 - A Vita running HENkaku or Ensō, with **Enable Unsafe Homebrew** turned on in HENkaku Settings. The app uses the larger memory budget, which needs unsafe homebrew.
-- `libshacccg.suprx` in `ur0:data/`. Extract it on the Vita with [ShaRKF00D](https://github.com/Rinnegatamante/ShaRKF00D). Without it nothing is drawn and the screen stays black.
+- `libshacccg.suprx` in `ur0:data/` (or `ur0:data/external/`). Extract it on the Vita with [ShaRKF00D](https://github.com/Rinnegatamante/ShaRKF00D). It is only needed if a shader is missing from the shipped pack; every shader the game uses is precompiled (see Shaders below), but keep it installed.
 - A disc image of the USA Xbox release. A full disc image and an XISO both work.
 - About 3.5 GB free on `ux0:` for the image, plus room for the shader cache.
 
@@ -42,7 +42,7 @@ The other branches (`actor`, `arrays`, `dk`, `karma`, `loadmap`, `meshanim`, `qh
 2. Copy the game's `.iso` into `ux0:data/deltasquad/`. Create the folder if it does not exist. Only one `.iso` is read, so keep one in the folder.
 3. Start Delta Squad from the LiveArea.
 
-The first boot copies the shaders that ship in the vpk into `ux0:data/shader_cache/DLTA00001`. This takes longer than later boots and only happens again when a new vpk brings a different set.
+The vpk ships a pack of precompiled shaders (`app0:shader_cache/shaders.pak`, about 2,035 programs). The game reads them straight from the vpk, so there is no first-boot shader copy. Any shader not in the pack is compiled once and remembered in `ux0:data/deltasquad/shaders.bin`.
 
 An extracted copy of the game also works in place of the `.iso`: put its folders (`System`, `media`, `Movies` and the rest) directly in `ux0:data/deltasquad/`.
 
@@ -80,9 +80,11 @@ The Vita has no video options menu. The port adds one setting to the game's own 
 
 Fixed behavior:
 
-- VSync is always off.
-- The render resolution follows the GPU load, starting at 0.875 of 960x544. The `renderscale` file below fixes it at one value.
-- The CPU, GPU and bus run at the highest clocks a game may set (CPU 444 MHz, GPU 222 MHz).
+- Frame rate is capped at 30 FPS and VSync is off.
+- Gameplay runs at 333 MHz CPU, 166 MHz bus and 166 MHz GPU for battery life. The clocks are raised to 444/222 MHz only while a level loads.
+- The render resolution follows the GPU load, up to the native 960x544. The `renderscale` file below fixes it at one value.
+- If the console has a CapUnlocker-style fourth core, a worker thread runs on it (skeleton posing, skinning, particle vertices, batched index copies). Without it the worker shares cores 0 and 1.
+- Bloom, screen fades and the visor effects are left on (`FrameFXDisabled=False`).
 
 ### Files in `ux0:data/deltasquad`
 
@@ -93,26 +95,30 @@ Fixed behavior:
 | `U/` | Save games, under `U/UDATA` |
 | `T/`, `Z/` | The Xbox's `T:` and `Z:` drives (title data and cache) |
 | `log.txt` | Log of the current run. `log_prev.txt` is the run before it. Include both when reporting a bug. |
-| `programkeys.txt` | Shader programs the game built during play, read at the next boot so they are built ahead of time |
+| `shaders.bin` | Shaders compiled on the console that are not in the shipped pack. Safe to delete. |
 | `cmdline.txt` | Optional. Extra command line arguments, one per word. A map name first starts in that map, for example `GEO_01A.ctm`. |
 | `renderscale` | Optional. One number from `0.5` to `1.0` that fixes the render scale. |
 
-Other files the port checks for are development switches: `padseq.txt`, `fixedstep`, `noprebuild`, `prebuildall`, `tracedraws`, `depthkeep`, `norenderthread` and `zbias`. Leave them out for normal play.
+Other files the port checks for are development switches: `padseq.txt`, `fixedstep`, `tracedraws`, `depthkeep`, `norenderthread` and `zbias`. Leave them out for normal play.
+
+The port's `VitaPort.ini` is built into the vpk (`app0:System/VitaPort.ini`), not stored in `ux0:data/deltasquad/System/`. The only file you will find there is `VitaSettings.ini`, which holds the port's own video settings and may contain just a `[video]` line.
 
 ### Known issues
 
 - The brightness option does nothing.
-- Some materials still compile a shader the first time they are drawn, which causes a short stutter.
-- Autosaves can stall the game for up to about half a second.
+- Frame rate is below 30 FPS in some places: near explosions and large particle effects, and in wide outdoor areas such as the Geonosis trenches (dips to the mid-teens).
+- Lightmap and shadow artifacts remain on some surfaces, mainly in the prologue and on ceilings and crates, and the BSP walls of the first Geonosis tunnel can flicker as if a light is switching.
+- The rappelling rope (GEO_01A start and Sun Fac's room) does not draw, and the briefing hologram can be missing at the start of the GEO_01 briefing.
+- Autosaves can stall the game for up to about half a second, and level loads are long.
 - Kashyyyk canopy and plants may be brighter than on the Xbox.
 - Some reflective surfaces (bacta tanks, screens, glass, floors) show colored noise.
 - Squad mates sometimes walk into walls, stand idle under fire or return to an old position.
 
 ### Credits
 
-- Rinnegatamante for vitaGL, vitaShaRK and ShaRKF00D, and the Vita build of math-neon (by Lachlan Tychsen-Smith).
+- Rinnegatamante for vitaShaRK (the runtime Cg compiler used for any shader outside the pack), ShaRKF00D, vitaGL (the earlier renderer) and the Vita build of math-neon (by Lachlan Tychsen-Smith).
 - The VitaSDK team for the toolchain.
-- The Vita3K team. The shipped shader cache is built in Vita3K.
+- The Vita3K team, whose emulator was used to test renders.
 - TheFloW and the HENkaku and Ensō teams, and VitaShell.
 - antangelo for xdvdfs.
 - Jean-loup Gailly and Mark Adler for zlib.
@@ -226,14 +232,9 @@ Environment variables for development: `DELTASQUAD_NOPRESENT` draws to an offscr
 
 Requirements:
 
-- [VitaSDK](https://vitasdk.org), with `VITASDK` set.
-- vitaGL built from source with these flags, with `libvitaGL.a` copied into `$VITASDK/arm-vita-eabi/lib`:
-
-  ```
-  make NO_DEBUG=1 NO_SPLASHSCREEN=1 HAVE_SHADER_CACHE=1 LOG_ERRORS=1 SHARED_RENDERTARGETS=1 SINGLE_THREADED_GC=1 STORE_DEPTH_STENCIL=1
-  ```
-
-  The port also relies on local fixes to vitaGL (texture uploads, deferred frees, uniform buffers, per-scene depth load and store) that are not in this repository yet.
+- [VitaSDK](https://vitasdk.org), with `VITASDK` set, including `vitashark` and the `SceShaccCg` stubs. vitaGL is no longer needed.
+- Python 3 (the build packs the shaders with it).
+- To regenerate the shader pack: Sony's `psp2cgc` on the `PATH` or at its SDK location, plus the game's `.iso`.
 
 Build:
 
@@ -245,7 +246,18 @@ cmake --build build-vita
 
 The output is `build-vita/src/Launch/deltasquad.vpk`. The build writes `VitaPort.ini` from your game's `System.ini` with `tools/make_port_ini.py --port Vita` and puts it in the vpk with the port's script package, button pictures and LiveArea images.
 
-The vpk also ships compiled shaders from `game/PortSystem/ShaderCache` and the program list in `src/Port/Vita/ProgramKeys.txt`. The compiled shaders are made in Vita3K and are not in the repository. Without them the Vita compiles each shader the first time it is drawn, which stutters.
+The vpk also ships `shaders.pak`, which the build makes from the compiled shaders in `game/PortSystem/ShaderCache` with `tools/shader_pack.py`. The compiled shaders are not in the repository. Without them the Vita compiles each shader the first time it is drawn, which stutters.
+
+#### Shaders
+
+All shaders are compiled ahead of time with `psp2cgc` and packed into the vpk. Rerun these whenever `GVertexCg` or `GFragmentCg` in `VitaGxm.cpp`, or `HardwareShaderCg.cpp`, change:
+
+```
+python3 tools/offline_compile_shaders.py            # the fixed function shaders
+python3 tools/offline_compile_hw_shaders.py         # the game's hardware shaders
+```
+
+`offline_compile_hw_shaders.py` reads the `UHardwareShader` objects (about 100, in 17 packages) out of your `.iso`, translates them with `tools/hw_translate` (built from `src/Port/Vita/HardwareShaderCg.cpp`, so hashes match the console exactly) and compiles them with `psp2cgc`. The result is about 2,035 shaders in total. A boot log line `shader pack: 2035 shaders shipped` and `0 shaders built` during play confirm the pack is in use.
 
 ### Tests
 
