@@ -1,0 +1,422 @@
+# Findings
+
+What is known about `Default.xbe` and the game data so far.
+
+## Executable
+
+| | |
+|---|---|
+| Original name | `XBoxLaunch.exe` (`C:\CT\BuildTemp\XboxShipping\`) |
+| Build date | 2005-01-26 |
+| Base address | `0x10000` |
+| Xbox SDK | XDK 5849 for every library (Visual C++ 7.1) |
+| Code (`.text`) | about 2.9 MB, 10,437 functions after analysis |
+| Debug info | None. No symbol file, no RTTI for game classes |
+
+### Sections
+
+| Section | Contents |
+|---|---|
+| `.text` | Game, engine, C runtime and Xbox system code |
+| `D3D`, `D3DX`, `XGRPH` | Direct3D 8 and graphics helpers |
+| `DSOUND`, `XACTENG`, `WMADEC` | Audio |
+| `XNET`, `XONLINE`, `XON_RD` | Networking and Xbox Live |
+| `XMV` | Video playback (`.xmv` movies) |
+| `XPP` | Controller and memory unit drivers |
+| `DOLBY` | Dolby audio encoder data |
+| `.rdata`, `.data` | Constants and globals, including the native function table |
+
+Microsoft libraries outside `.text` are already separated by section. Inside `.text`, the C runtime and Xbox system code sit mostly in three ranges near the start and end of the section. `tools/progress.py` excludes them.
+
+## Native function table
+
+The engine keeps a table in `.data` of `{name, exec function, native index}` entries, one block per class. It connects each `native` function in the scripts to its C++ code.
+
+- 737 entries found, 732 matched to a script class (`tools/find_natives.py`, output in `symbols/natives.csv`).
+- A class with one native has a one-entry table. These are found by the null entry that ends every table.
+- The 5 unmatched entries are network functions (`SendBinary`, `ReadBinary`, `BindPort`, `SendText`, `ReadText`) whose class is not in the shipped scripts.
+- The first 717 are named in the Ghidra project as `Class::execName` (e.g. `AActor::execAddToSquadInterest`). The 20 one-entry tables found later are not named there yet.
+- The packages declare 752 natives. Every one except `GameEngine.GetLocalizedKeyName` has an entry. That name is not in the executable at all.
+
+## Gameplay scripts
+
+- 21 packages, 1,302 classes, about 153,000 lines once decompiled (`tools/uscript-decompile`).
+- Unreal package version 159, licensee 1. UELib detects the build as Republic Commando.
+- 12 menu classes have errors in their `defaultproperties`. Function code decompiles cleanly.
+- Most gameplay logic (AI orders, weapons, squad commands, menus) is UnrealScript. The C++ side is the engine plus the natives those scripts call.
+
+## Third-party code in the executable
+
+| Library | Notes | Port impact |
+|---|---|---|
+| Karma (MathEngine) | Physics: `Mdt`, `Mcd`, `Mst` prefixes, about 150 strings | Closed-source middleware. Needs a decomp or a replacement |
+| qhull | Convex hull library, used by Karma to build convex meshes. See [qhull](#qhull) | Decompiled. The public source gives names and structure |
+| Xbox Live / GameSpy | Online play | Likely dropped for the port |
+| XACT, DirectSound | Audio | Replaced by a Vita audio layer |
+| Direct3D 8 | Rendering | Replaced by a Vita renderer |
+
+## qhull
+
+Karma builds convex meshes with qhull (`0x1d3000` to `0x1fffff`). Its version string reads `version 2.6 1998/8/12`, but the data layouts and most of the code match qhull 3.0 built with float coordinates and with statistics and tracing on.
+
+These parts follow an older qhull instead of 3.0:
+
+- `qh_nextfurthest` picks a random outside point without counting coplanar points, and its error message differs.
+- `qh_printsummary` uses the older wording (for example "Number of Delaunay facets") and has no non-simplicial or option-dependent counts.
+- `qh_initqhull_globals` has no `GOODvertex`/`GOODpoint` case for `Pgood`, does not set `Qcoplanar` for coplanar output (it warns instead), does not check the random average against an upper bound, and names the exact merge option `_merge-exact`.
+- `qh_initqhull_start` leaves `MINdenom_1` at zero.
+- `qh_initflags` names options `Error-roundoff` and `FIds`.
+- `qh_printfacets` writes a 7 number summary without the non-simplicial count.
+- `qh_printvdiagram2` has no `QVn` filter. `qh_produce_output` also prints a 12 byte hash entry size.
+- Smaller ones: `qh_projectinput` has no feasible point step, `qh_scalelast` has one error message, `qh_initialvertices` picks random points with `qh_setunique`, `qh_check_points` gives one combined warning, `qh_checkzero` traces less, `qh_collectstatistics` keeps no simplicial counts (the statistics table has two fewer entries), and several messages say "Id" or "qhull" where 3.0 says "ID" or "Qhull".
+
+MathEngine's changes:
+
+- Memory comes from Karma's allocator (`MeMemory`).
+- `qh_clock` returns 0, so every CPU time qhull reports is 0.
+- `qh_rand` is a Park-Miller generator seeded with 1.
+- `qh_new_qhull` resets qhull's memory on every call and always traces to stdout and stderr. Karma calls it as `qh_new_qhull(3, Count, Vertices, 0, "qhull s", NULL, stderr)`.
+
+## Leftover source paths
+
+Only a few survive in strings:
+
+- `C:\CT\Code\XboxAudio\Src\XHVVoiceManager.cpp`
+- `C:\CT\Code\XBoxLive\Src\FriendsManager.cpp`
+- `C:\CT\Code\XBoxLive\Src\xbOnlineTask.cpp`
+- `McdFrame.cpp` (Karma)
+
+## Other notes
+
+- `System/` still contains setup files for Epic's internal "UnrealWarfare" test game (`SetupWarfare*.ini`).
+- Public UT2004 C++ headers were not found from a legitimate source. Leaked engine source must not be used.
+
+## Engine differences found while decompiling
+
+- **FName** stores a pointer to its `FNameEntry` instead of an index. `NAME_None` is a null pointer. Stock UE2 stores an index.
+- **FName lookup modes**: besides find and add, there are two "defining" modes that fix a name's spelling (flag `0x80`). Adding the same name with a different case after that is a fatal error.
+- **FNameEntry** layout: `Index`, `Flags`, `HashNext`, then the string, allocated only as long as the string needs.
+- **TArray** keeps flags in the top 3 bits of its count and max fields (`(Num << 3) >> 3` everywhere).
+- **Link-time code generation**: the game was built with LTCG, so many internal functions use custom register calling conventions. Ghidra's decompiler often drops their arguments. Reading the disassembly (`tools/ghidra.sh Disasm.java <address>`) recovers them.
+- **384 hardcoded names**, regenerated by `tools/extract_names.py` into `src/Core/Inc/UnNames.h`.
+
+## Classes and vtables
+
+- Each native class is a static `UClass` built at startup by the UClass native constructor (`0x0009a85b`), called from small initializers near the end of `.text`.
+- `tools/find_classes.py` reads all 494 registrations into `symbols/classes.csv`: name, package, parent, size, flags, constructors and vtable. 467 vtables were recovered. The other 27 classes share a placeholder constructor (mostly abstract classes).
+- `UObject` is 40 bytes, its constructor is `0x00022c53` and its vtable is `0x003b4e30`.
+- Class names in the executable are often the tail of a longer pooled string, so searching for a class name string finds few references.
+- In the `FArchive` vtable, `operator<<(UObject*&)` is slot 0x24 and `operator<<(FName&)` is slot 0x28. The port declares them in the other order, which changes nothing at run time.
+- The linker merged functions with identical code. The old font character serializer is the same function as `operator<<(FArchive&, FGuid&)` (`0x000b17ef`).
+
+## Function coverage
+
+Ghidra's first pass missed about 15% of the code (functions reached only through vtables and other pointers). `tools/ghidra/FindMissedFunctions.java` created 2,807 more functions, bringing 98% of `.text` into functions. Most of the rest is padding.
+
+## Object system notes
+
+- Objects created without a name get `NAME_InGameTempName` (920) and are never hashed, unless their class is a property, state or function class (`CLASS_UniqueNames`), which get `ClassName123`-style names.
+- The `UClass` field at `0xe8` points at the class itself after construction. Defaults are read through it.
+- `UStruct::Link` moves every non-property child to the front of `Children`, so `PropertyLink` plus `Next` walks only properties. `Vector` is forced to 12 bytes, `Plane` and `Quat` to 16.
+- Replicated properties with byte-identical replication conditions share a `RepOwner` (`UProperty` offset `0x3c`).
+- `UPackage::BindPackage` always succeeds on the Xbox (a dummy handle), since all native code is linked into the executable. The port keeps that behaviour.
+- Startup order: `FName::StaticInit`, then `UObject::StaticInit`, which registers every native class through `ProcessRegistrants`. The first run of this on macOS registers the 25 Core classes plus the `Core` and `Transient` packages.
+- `UObject::PostLoad` sets `RF_PerObjectLocalized` on every loaded object except those of class `ACTION_ShowPrompt`, then calls `LoadLocalized`. So in SWRC loaded objects read localized text by their own name, not their class name.
+- `Localize` returns the key unchanged until `GIsStarted` (0x45a738) is set, which the game's main does first thing. A missing key is retried in the `int` files, then logged under `NAME_Localization` and returned as `<?lang?Package.Section.Key?>` unless optional.
+- SWRC states keep a 128-bucket hash of their functions, states and structs (`UState+0x90`, chained through `UStruct+0x2c`). `UState::Link` builds it on a copy of the parent's hash; `FindFunction` uses it.
+- `UClass::Link` stops the game ("VERIFY: Class %s size problem") when a native class's script size differs from its C++ size.
+- `UFunction::Bind` looks up natives without an index by name in their own class's native table, and a miss is fatal. So every native class with script natives needs its table, even before the natives are decompiled. `Commandlet.Main` is in such a table but was missed by `find_natives.py`.
+- `UCommandlet::Main` (vtable slot `+0x78`) is a thunk that calls the same slot again, so it never returns if called.
+- `LoadPackage` assigns over its "package " context string instead of appending to it.
+
+## Package loading notes
+
+- Version 159 packages add a compact index after each export's package index (`FObjectExport::Unknown0C`). When it is set, `CreateExport` and `Preload` first handle every export from `Unknown0C - 1` up to the current one, so it marks where an export's dependencies start.
+- The linker keeps a name only if its flags match the context (`RF_LoadForClient` `0x10000` when `GIsClient`, `RF_LoadForServer` `0x20000` when `GIsServer`). Other names load as `None`.
+- From version 158, when a package's first import is another package, the linker opens that package's linker and registers itself as its `ChildLinker`. Core.u's first import is `Core` itself, which skips this.
+- `ArSkipObjectRefs` (archive byte `0x17`) also makes name arrays read and discard their contents.
+- Core.u: 408 names, 17 imports, 809 exports, one generation. All of its imports resolve inside Core, one of them to the native `Const` class.
+- `CreateExport` never creates objects whose class is named `Camera` or `PlayerInput`.
+- Package flag `0x20` makes `LoadAllObjects` preload every export with progress updates, and `VerifyImport` searches only the newest linker with this flag before falling back to the import's own package.
+- Load flag `0x10` means "only check": `ULinkerLoad::Create` returns `(UObject*)-1` instead of creating, and `GetPackageLinker` skips import verification.
+- `ULinkerLoad` offset `0xc4` is set to 1 by `Verify`, but `Preload` also stores the loader's file position there.
+- `VerifyImport` accepts native classes with class flag `0x1000000` without looking for them in a package file.
+- `GetPackageLinker` checks `CompatibleGuid` for every package except names containing `_Voice` or starting with `DM_` or `CTF_`.
+- `Preload` runs a list of timed callbacks unless `GIsLevelLoading` (the value `IsLevelLoading` returns) is set. Nothing in Core adds one.
+- `UField` has no `Serialize` of its own; it shares one thunk with `UPackage` that jumps to `UObject::Serialize`. `UStruct::Serialize` stores the `Next` link of every child, so fields never serialize their own `Next`.
+- `UStruct::Serialize` ends by taking an MD5 of the script bytecode into 16 bytes at `UStruct` offset `0x68`. On the Xbox the bytecode holds live pointers, so the digest changes from run to run. Nothing in Core reads it.
+- `UState` offset `0x88` is the state flags (serialized after `LabelTableOffset`). Offset `0x90` points to a 0x200 byte block that `Serialize` only counts for memory statistics.
+- `UClass` offsets `0xbc`, `0xc4`, `0xcc` (defaults) and `0xd4` are four arrays; `~UClass` frees all four. `UClass::Serialize` reads the class dependencies, package imports and hide categories into locals and discards them.
+- A class named `<Super>Defaults` (`UClass::IsDefaultsClass`) holds default properties for its parent. Loading it writes its tagged properties into the parent's defaults and renames its subobjects into the parent. Every other class tries `StaticLoadObject("Properties.<Name>Defaults")` quietly after loading its own defaults, unless archive byte `0x16` is set.
+- `SerializeTaggedProperties` handles a property named `HSPass` with array index 0 by reading a second full property list into the same object. A byte value stored for a float property is converted. Properties with flag `0x200000` (`CPF_Static`) are only compared against the default when the last argument is set, and a mismatch is logged as "Static property ... legacy value".
+- `SerializeBin` skips `LitDirectional` and `DisregardTerrainLighting` of `DecorationLayer` structs in packages older than version 115.
+- After every function call in bytecode, `SerializeExpr` peeks at the next token. If it is `EX_DebugInfo` (`0x42`) with version 100, the debug info is read as part of the call.
+- Bytecode differences from stock UE2: `EX_BoolVariable` (`0x2D`) has no operand, `EX_DelegateFunction` (`0x43`) is an object and a name with no parameter list, and `EX_DebugInfo` is three ints and a string.
+- `StaticLoadObject` returns an existing object at once if it is loaded or waiting to load (`RF_NeedLoad` or `RF_WasLoaded`). Load flag `0x40` skips package files entirely and `0x2000` returns null for a missing object instead of throwing. Inside a nested load, the newest linker with archive byte `0x16` set gets the first try.
+- Load errors are thrown as text by `appThrowf` (`0x35205`). `StaticLoadObject`, `StaticLoadClass`, `LoadPackage` and `GetPackageLinker` catch them and report through `SafeLoadError` (`0x22f2e`): a warning, unless the flags ask to pass the error on (`0x8`) or make it fatal (`0x1`). `GetPackageLinker` does not catch errors from an already loaded linker. `ULinkerLoad::Verify` drops the linker and passes the error on, and an error inside `EndLoad` is fatal.
+- Each class's destructor calls `ConditionalDestroy` while its own vtable is still in place. `StaticAllocateObject` relies on this when it replaces a native class in place with the copy from a package.
+- `UStaticMesh::Serialize` reads vertex colours into a temporary stream and drops them unless `LoadVertexColorInGame` is set. It empties the wireframe index buffer after reading it and sets `UseCollisionForBakedShadowsOnly` to 1 whatever was stored.
+- Static mesh collision data before version 133 is in an older format that is read and dropped. From version 148 the collision triangles, nodes and the 12 bytes after them are read with `ArSkipObjectRefs` set, so they are skipped too.
+- Static mesh raw triangles always stay in the file until asked for: `GLazyLoad` is forced to 1 around them.
+- Normals in static mesh vertices are stored as full vectors and packed into 11, 11 and 10 bits when loaded.
+- `USkeletalMesh::Serialize` forces `GLazyLoad` to 1 around the lod models and raw mesh arrays. Each lod model then detaches its four lazy arrays right away, so their data is never loaded in game.
+- After loading a lod model, its skin data is rewritten into groups by influence count (`0x50be9`) and its points are reordered to match. The packed data ends with `0x12345678`.
+- Skeletal meshes before version 142 store every bone rotation but the root's inverted. Before version 140 the attach aliases are three separate arrays.
+
+## Startup and config notes
+
+- `appInit` (`0x37265`) order: CRC and bit length tables, log devices, names, `appPlatformPreInit`, file manager, version logs (build 139, engine version 2226, compiled Jan 25 2005), `GConfig` from a factory and `Init("System.ini", "User.ini")`, language, `UObject::StaticInit`, `GMem.Init(65536)`, `appPlatformInit` (creates `GSys`, marks the `Suppress` names, seeds the random numbers, then Xbox CPU detection). `-nolinear` turns off `bLinearLoad` and `bLinearSave`.
+- `appInit` also allocates a 16-entry pool (`0x359e2`) that nothing but its own cleanup (`0x36831`) touches. The port leaves it out.
+- `GConfig` exists before `UObject::StaticInit` because `USystem` loads its defaults from `[Core.System]` when it registers.
+- `USystem`'s string and array members are never touched by its C++ constructor (the engine's `FStringNoInit` and `TArrayNoInit`), so the config values copied in by `StaticAllocateObject` survive. Destroying an array frees it and leaves it empty, which the engine relies on when `ExitProperties` and the C++ destructor both destroy it.
+- The ini cache keeps a dirty flag per file, per section and per value. Values match case-insensitively, and the same nonzero number written differently (`1.0` and `1`) is not a change.
+- `Flush` writes only files that changed, with unchanged values commented out as `;  Key=Value`. `User.ini` goes to the profile's directory (`0x45a808`, empty until a profile is chosen) and other files to `0x45a820`, which starts as `<INVALID>` and blocks saving until the launcher sets it. A new file needs 16 KB free on `U:`.
+- Reading `User.ini` or `System.ini` also reads the copy in those directories over the disc's copy.
+- Package search (`appFindPackageFile`): a name with an extension is tried as a path and relative to the base directory, then each `Paths` entry (skipping ones containing `Linear` unless `bLinearLoad`), localized `Name.<lang>_ext` before `Name.ext`, then the mod directory, then the cache when a guid is given. Names ending in `.dll` are never found.
+- Log messages are dropped when their event name has flag `0x1000` (set from `[Core.System] Suppress=`).
+
+## Port decisions
+
+- Xbox drive paths `T:\`, `U:\` and `Z:\` (title data, saves, scratch such as `Z:\Out\`) map to `~/Library/Application Support/deltasquad/<letter>/` on macOS, never into the game files.
+- `D:\` (the disc) maps to the parent of the base directory, so it is an absolute path and does not depend on the working directory.
+- The network driver uses POSIX sockets in place of the Xbox's Winsock. The calls and messages keep their Winsock names.
+- Pending: the game reads `Z:\Movies\Menu_BG.xmv` after copying it there from the disc. The port has to do that copy once the movie code is decompiled.
+
+## Generated native classes
+
+The native classes of every game package and the native layout tables are generated from the packages. Do not edit the output; rerun the generator.
+
+```
+dotnet tools/layout-dump/bin/Release/net10.0/layout-dump.dll game/System layouts.json
+python3 tools/gen_layouts.py layouts.json                    # check every class against its xbox size
+python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame CTMarkers IpDrv XGame XInterface XInterfaceLive
+```
+
+- Output per package: `src/<Package>/Inc/<Package>Classes.h`, `src/<Package>/Src/<Package>Classes.cpp` and `src/<Package>/Src/<Package>NativeStubs.cpp`. Core gets only `src/Core/Src/CoreStructLayouts.cpp`.
+- Loading Engine.u pulls in the other packages: string properties with an object path preload that object, and Engine classes name CTGame classes this way. So every game package with native classes is a module. The Xbox platform drivers (D3DDrv, XboxDrv, XBoxAudio) are left out.
+- Each class gets its native function table, in xbox table order, with `IMPLEMENT_NATIVE_TABLE` after the `IMPLEMENT_CLASS` lines. Script binds natives by name when a package loads, and a missing one is a fatal error.
+- `<Package>NativeStubs.cpp` has a stub for every native that is not written yet. A native written by hand anywhere else in that package's `Src/` is left out of it on the next run.
+- Native classes without script are generated as shells: the xbox parent, flags and within class, and no members. Their members are added in their cpptext file when their code is decompiled.
+- Only script structs declared in native classes, or used by their members, are generated. The xbox headers had no others, and two packages declare different structs with the same name in script-only classes.
+- Hand-written methods and members for a class go in `src/<Package>/Inc/CppText/<C++ class name>.h`. The generator includes that file in the class body when it exists.
+- `CPP_MEMBER_TYPES` in the generator gives the real C++ type of a script placeholder (`Texture.Mips`, `Sound.Data`). `CPP_TYPE_HEADERS` lists the hand-written headers those types need.
+- On the xbox, `UClass::Link` checks that a native class's script layout is exactly its C++ size. C++-only members appear in script as `native` placeholders, so script fixes the whole layout. 377 of the 494 native classes match their xbox size this way. The 10 XInterface menu classes do not, because their UI structs are a different size in C++. The other 107 have no script and are written by hand.
+- Members are declared in script order. A byte-aligned member that starts a class or follows a bool group is pinned to 4 bytes, and each bool group starts a new word. This matches the xbox compiler, which never packs into a parent's tail padding or a bitfield word.
+- Script structs that have a C++ type use its size, so arrays of them step the same way in script and C++.
+- On 32-bit targets the generated source asserts that every class without strings or arrays is exactly its xbox size (88 classes). Strings and arrays are 12 bytes in the port and 8 on the xbox.
+
+## Flag meanings confirmed in code
+
+| Flag | Value | Evidence |
+|---|---|---|
+| `CLASS_Config` | `0x4` | `LoadConfig` returns early without it |
+| `CLASS_Localized` | `0x20` | `LoadLocalized` returns early without it |
+| `CLASS_PerObjectConfig` | `0x400` | `StaticAllocateObject` loads config per object |
+| `CLASS_IsAUProperty` / `IsAUObjectProperty` / `IsAUBoolProperty` / `IsAUState` / `IsAUFunction` | `0x8000` / `0x10000` / `0x20000` / `0x40000` / `0x80000` | single-bit casts throughout |
+| `CPF_Config` / `CPF_Localized` / `CPF_GlobalConfig` | `0x4000` / `0x8000` / `0x40000` | config and localization loaders |
+| `CPF_NeedCtorLink` / `CPF_HasObjectRef` | `0x400000` / `0x80000` | `InitProperties`, `CleanupDestroyed` |
+| `RF_PerObjectLocalized` | `0x100` | `LoadLocalized` |
+
+## 64-bit deviations
+
+- Property placement (`Link`) and struct alignment use each type's C++ alignment via `UProperty::GetLinkAlign`. On 32-bit targets this gives exactly the Xbox offsets.
+- The pre-registration auto-register link shares storage with `_LinkerIndex` through a union instead of being stored in an `INT`.
+- Element sizes come from `sizeof` the real C++ types, so pointer-holding properties grow on 64-bit.
+- `UObject::IsValid` is a member on the Xbox and is called on null pointers. Here it is static, since a null `this` is undefined behaviour.
+- Script bytecode keeps object and name references in 4 bytes, so code offsets match the packages: an object is its `GObjObjects` index plus one (0 is null) and a name is its name index. See `ReadScriptObject` and `ReadScriptName`.
+- Native classes keep their C++ layout. `FNativeLayout` (UnClass.h) lists, for each native class, the C++ offset of every script property it declares plus the class size and alignment. `UStruct::Link` uses it for those classes and stops with an error if a property has no entry. Script-only classes start after the native size. `Object.ObjectInternal` (six ints for the object header) is placed at 0 and `Subsystem.ExecVtbl` at the `FExec` base. Both are `CPF_Native`, so nothing copies or serializes them. On 32-bit targets the table gives the Xbox offsets. Core's tables are hand-written; Engine's should be generated.
+- Bytecode handlers that share one body on the Xbox are split where 4 bytes is not enough on 64-bit: `IntConst`/`ObjectConst`/`NameConst`, `IntZero`/`False`/`NoObject`, and the `IntToBool`/`ObjectToBool`/`NameToBool` casts.
+- `Context` and `ClassContext` zero the result with the size stored in the bytecode when the object is None. That size is the Xbox size, so a 64-bit pointer result only gets its low 4 bytes cleared. Callers so far pass zeroed buffers.
+- `Let` writes through None into a scratch buffer. It is 8 bytes on the Xbox and 1024 here. Statement and switch buffers clear `sizeof(FString)` bytes, which is the 8 bytes the Xbox clears.
+- The script debugger hooks (`0x45a764`) are left out. Nothing in the game sets that pointer.
+- The `==` and `!=` natives for ints and objects share one body on the Xbox. They are split here so object pointers compare at full width.
+- qhull aligns its short allocations to `max(sizeof(realT), sizeof(void*))`, which is 4 on the Xbox and 8 here.
+- Karma's pointer-keyed hash (`HashInt`, 0x189260) takes the key modulo the table size as a signed int. Here the modulo is unsigned, since the low 32 bits of a 64-bit pointer can be negative. Xbox addresses give the same index either way.
+- Karma's solver keeps pointer tables for its block matrices in its scratch pool. They are 4 byte entries on the Xbox and pointer sized here, and `MdtKeaMemoryRequired` counts them that way.
+
+## Platform deviations
+
+- `Sqrt` and `appSqrt` use an exact square root. The Xbox inlines an SSE reciprocal square root estimate with one Newton step. That estimate differs between CPU makers, so it cannot be copied exactly.
+- `appRand` scales the host's `rand()` into 0 to 32767, the Xbox range, so `Rand`, `FRand`, `VRand` and `RotRand` see the same ranges. The sequences still differ.
+- The machine's own address comes from its network interfaces. The Xbox asks `XNetGetTitleXnAddr` for it. Either way the driver binds to any address unless `PRIMARYNET` is given.
+- Socket setup always succeeds here. The Xbox reports whether its network stack started.
+- Socket error messages print the error number. The Xbox passes the error's name to `%i`, which prints the address of the name.
+- The `<<` and `>>` vector-by-rotator natives inline `FCoords` math on the Xbox. Here they use the rotation matrix, which gives the same result up to float rounding.
+- `appCycles` counts nanoseconds of the clock `appSeconds` uses, and `GSecondsPerCycle` is 1e-9. The Xbox reads the CPU timestamp counter, which runs at 733 MHz.
+- UDP receives treat both `ECONNRESET` and `ECONNREFUSED` as Winsock's `WSAECONNRESET` (a port unreachable reply). macOS reports `ECONNREFUSED`.
+
+## Bugs kept from the original
+
+- `Invert` (Object.uc) builds a matrix whose fourth row is all zero, so `FMatrix::Inverse` always finds it singular and returns the identity. The three vectors always come back as the unit axes.
+- `FQuat(const FMatrix&)` matches the usual conversion only when the trace is positive. In the other three cases the largest component gets 0.25 / root instead of 0.5 * root, and W uses sums instead of differences.
+- `UClass::ResetConfig` reads the section from "System.ini" or "User.ini" and writes it back to the class's config name. Both resolve to the same cached file, so it writes the values back unchanged.
+- `Disable` warns with "Enable: '%s' is not a probe function".
+- `UObjectProperty::ImportText` skips one character after a plain object name, whatever it is, because it steps past the character it checks for a quote.
+- `appExit` does not end the program. `UClass::Link` calls it on a size mismatch and keeps going.
+- `UTexture::Serialize` reads and drops an old compressed mip array when the package is older than version 84 and bit 10 of the texture's bool word is set. No script bool is bit 10 (`bHasComp` is bit 8) and nothing sets it, so this never happens. The port leaves the branch out.
+- `GUglyHackFlags` flag 8 changes how lazy arrays, materials and mips load, but nothing on the xbox sets it.
+- The mesh bone serializer reads `XSize` twice and never reads `YSize`.
+- The skin data packer counts an entry's influence dwords capped at 3 in its first two passes but skips the uncapped count in the last one. Entries with 4 or more influences would be misread.
+- Animation tracks older than version 141 get extra keys for gaps over 255 frames. Each new key is blended from the keys on both sides of it, without checking that the track has that many rotation or position keys. A track with fewer of those keys than times reads past the end of the array.
+- `UModel::Serialize` reads the zone count from the package and loads that many zones into a fixed array of 64 without checking the count.
+- Karma collision data before version 113 reads the sphere array twice. The second read replaces the first.
+- `SetBoneScale` ignores its scale. The scaling place is built from a zero vector, so the bone always shrinks to nothing. Every script call passes 0.
+- A bone place given in world space is moved into mesh space with a w of 0, so `SetBoneLocation` in world space does not take off the mesh's translation. `UAnimNotify_BreakJoint` with `DestroyChildren` uses this with a zero location, which puts the bone at the mesh origin.
+- A bone director whose turn is cut short by its turn rate or largest angle drops the actor's draw scale for that bone.
+- `AActor::KDestroyJointChain` recurses into every bone below the given one, and each of those recurses again, so deeper bones are visited many times.
+- `MdtContactGroupDestroy` calls the world's contact group destroy callback, then `MdtConstraintDestroy` calls it again.
+- The pair container's remove (0x18a990) checks the slot with "or", so any slot at or after the start of the array passes.
+- `KTermLevelKarma` reports each body left in the world as the world's first body.
+- `KTermSkeletonKarma` adds the actor back to the collision hash even when it did not take it out.
+- The asset xml writer passes each element's attribute text to its element writer as the printf format, so a `%` in a name would be read as a format.
+- The partition splitter drops a contact group that would overflow the two groups it joins, and a body whose constraints are all dropped is left out of every partition.
+- Karma's space remove (`0x1d2f10`) returns success for an index that holds no model.
+- `KSetSkelVel` gives the ragdoll's parts the actor's `Velocity` and ignores `LinVelocity`. With `AddToCurrent` it adds `LinVelocity` to `Velocity`, and reads the root part's body without checking that the ragdoll has started.
+- `KGetInertiaTensor` returns the two halves of the tensor in the opposite order to `KSetInertiaTensor`: the first vector gets yy, yz, zz.
+- `MstBridgeUpdateContacts` (`0x18d430`) only starts and ends the space's pairs. Its pair handler (`0x1b3500`) takes the space, world and bridge but never tests the staying pairs for contacts. The game never makes a space, so none of this runs.
+- The game's aligned allocator for Karma rounds the size up to the alignment but returns an unaligned block.
+- The game's Karma message handler sends info, warning and debug messages to the info output, and checks them all against the info level.
+- `AController::CanHear` treats a noise past its full-volume range as `(distance - range) * loudness / (max range - range)`, which grows with distance up to the max range.
+- `AController::CanHear` tests adjacent zones with a 32-bit `1 << zone` sign-extended to 64 bits. Zones 32 to 63 test the bits of zones 0 to 31, and zone 31 sets all of the upper half.
+- `PlaySound` uses only the sound, `Attenuate` and the sound's `Looping` flag. `Slot`, `Volume`, `bNoOverride`, `Radius` and `Pitch` are read and ignored. `PlayOwnedSound` ignores `Slot`, `Volume` and `Attenuate`, and sets flag `0x2000` from `bNoOverride`.
+- `UdpLink.BindPort` sets the socket to 0 when binding fails. Later calls then see a socket and fail with "already bound".
+- `UVisionMode`'s V size returns the U size of its shader's first texture. Both vtable slots point at the same function.
+- `LoadMap`'s timer keeps a second double next to the time that is never set, so the second value of each lap is garbage. The logs only print the first, and the port leaves the second out.
+- When an actor stops blocking karma, the ragdoll branch closes the collision pairs of every part except the one on the last bone.
+- A ragdoll's self-collision pairs run the inner loop up to `KSkelLastBone` without clamping it to the joint count, unlike the other loops over the parts.
+- Karma's sphere against triangle list test stops at 200 contacts but never checks the room left in the contact buffer it was given, which holds 256 contacts shared by every pair in the round.
+- The level's triangle generator returns every triangle in its list and ignores the most the collision asked for.
+- The collision batch stores a transform for each aggregate part it tests without checking that its table of 1000 has room.
+- The box against triangle list test stops at 400 contacts, also without checking the room left in the buffer.
+- The capsule against triangle test adds a second contact for a capsule lying over a face. It builds that point from the centre in the triangle list's frame plus the axis already turned into world space, then turns the sum into world space again. The point is only right while the list's transform has no rotation.
+- In the same test, when the contact normal's dot product with the axis is exactly 0.00025, the bits of an integer flag (1) are read as the float parameter of the second contact.
+- The Karma contact parameter function at `0x18ad70` sets both friction coefficients, but its warning text names `MdtContactParamsSetPrimarySlip`.
+- `KPerContactCB` reads the velocity of the contact's first body without checking that it has one.
+- `ACTBot.AddScriptedGotoGoal` sends the bot to its own `MoveTarget` when the target actor is not a pawn and has no anchor, and does not check `MoveTarget` for null.
+- `UParticleEmitter::Reset`, which `Trigger` calls on emitters set to reset on trigger, clears the emitter's `Owner`.
+- `USoundMultiple::GetDuration` returns the first sound's duration without checking that the list has one.
+- `AActor::physProjectile` moves the projectile by its velocity times the whole frame time on every pass of its loop, including the passes for the time left after a bounce.
+- `ULevel::MultiPointCheck` replaces the level and terrain hits it has collected with the actor hash's result whenever actors are checked. `EncroachingWorldGeometry`, and through it `FindSpot` and `CheckSlice`, only see world geometry actors.
+- `McdAggregateGetMassProperties` weights each element's offset from the centre of mass by its share of the mass, but adds the elements' own inertias unweighted.
+- `McdCylinderTriangleListIntersect` adds the padding to the cylinder's bounding radius twice when it asks the triangle list for nearby triangles.
+- The cylinder's edge clip (`0x1bace0`) does not check that the narrowed range is still non-empty before reporting a hit.
+- `KBuildTriList` (`0x8d6d4`) advances the list's normal count by three for each static mesh triangle, though each writes one normal. A list that fills up while adding static mesh triangles returns without popping its memory mark.
+- `APawn::Pick3DWallAdjust` treats a trace that hits nothing as blocked when the move target has level geometry, so it gives up on those side steps.
+- When `qh_new_qhull` fails, Karma's hull builder returns without freeing qhull's memory.
+- Karma's hull builder sizes its edge array from the faces' neighbour counts and finds each vertex's first edge by searching the whole array. A vertex with no outgoing edge would read one past the end. Kept.
+- Karma's convex against plane test writes the deepest point as one more contact after the others, even when they already fill the room it was given. The count it returns can then be one more than that room.
+- When a capsule's or triangle edge's segment passes exactly through a convex mesh edge, the penetration test (`0x1e5390`) scales the direction across the two lines by 1 / 0 and the normal comes out as NaN.
+- The convex mesh against triangle test checks an edge's deepest point with `t > 0 || t < 1`, which is always true. Its other branch only runs for a NaN `t`.
+- Karma's box against box test writes every clipped edge point deeper than a hundredth of the depth as a contact, up to 48, without checking the room it was given. Where corners of the two boxes meet, the same point is added once from each box.
+- Karma's cylinder against sphere test reports no contact when the sphere's centre is inside the cylinder by more than the sphere's radius.
+- Karma's box against cylinder test packs each contact's feature dimensions as the cylinder's shifted left by 2, where every other test shifts by 8. It counts the box's dimension from the normal's components below 1e-4 without taking their absolute value.
+- Karma's line minimizer used by the cylinder against cylinder test differs from the textbook routine it follows in a few comparisons: the Brent step accepts a secant step only when the slope times the step is strictly negative, takes a new point as the best only when strictly lower, halves towards the lower end only when the slope is strictly positive, and after 100 steps returns the value at its start point instead of failing.
+- `KModelToHulls` drops a leaf's hull as flat unless some point lies more than 0.01 in front of the plane through its first points. Points behind that plane are not counted, so a hull that lies wholly behind it is dropped too.
+- Karma's aggregate collision test runs each element's test into a contact buffer of its own and only reports whether they touch. The caller gets no contacts.
+- `McdIntersect` warns once about a pair of types with no test, then calls the missing test the next time.
+- Karma's convex mesh line test, started inside the mesh, reports where the segment leaves it.
+- Karma's capsule line test, started inside the capsule's straight part, reports no distance or normal.
+- Karma's cylinder against cylinder safe time sizes both cylinders' boxes from the first cylinder.
+- Karma's sphere against plane safe time divides the sphere's height over the plane by its speed along the normal without checking which way it moves.
+- `McdError` adds "This message will not be repeated again" when an error's count is 1, but no count is ever lowered from 5.
+- Karma's aggregate debug draw counts up to the number of elements in use, so after an element is removed it draws the empty slot as a null geometry and skips the last element.
+- The skeletal joint's cone row can take the square root of a slightly negative number and get NaN. The Xbox compare skips the row when its error is NaN. The port must do the same, or the solver turns every row of the partition into NaN.
+- `UGOAL_HealOther` stage 1 queues the HealImmobileStop animation as a subgoal and returns Success in the same update, so the goal is deleted and the animation never plays.
+- `ACTSquadNative::ReviveOrder` only removes another member's heal order when its index is above 0. An order at index 0 stays.
+- `UGOAL_GetBacta::Replan` adds its Goto subgoal and then clears the bot's gesture goals.
+- `ACTPlayer::SelectTargetType` and HealOther stage 0 read `Cast<AMarkerReviveOther>(Marker)->Duration` without checking the cast. `GetMemberKilledLine` reads `Killer->Pawn->DownedByCue` without checking the pawn. `UGOAL_Shoot` reads `Weapon->ShotDelay` without checking the weapon.
+- `ACTBot::PauseShooting` on a turret toggles the turret's `bIsAuto` bit as its firing flag.
+- `ACTBot::FriendlyFireCallback` ignores the ally and the damage type and only pauses shooting.
+- `ACTSquadNative::ToggleCautious` sets `bLeapFrog` on every member bot.
+- `FStats::SaveHistoryToFile` first builds the name `<map>_fps.csv` and then always replaces it with the first free `<map>_fps_<n>.csv`.
+
+## Other port deviations
+
+- The bone place made from a location (0x426b4) leaves its other rows uninitialized on the Xbox. The port zeroes them. Only the location row is used.
+- `qh_option` bounds its 200 byte buffer. The Xbox writes the option text into it unbounded.
+- `McdError` bounds its 512 byte message buffer. The Xbox writes into it with `sprintf`.
+- `FName::StaticExit` logs memory use from sizes it adds up itself. The Xbox gets them from `FArchiveCountMem`, which asks the Xbox allocator.
+- `UDelegateProperty::ImportText` stops its name buffers at `NAME_SIZE`. The Xbox does not bound them.
+- `appExit` skips freeing a lock pool and a network lock, because the port's `appInit` does not create them yet.
+- `GameEngine.GetLocalizedKeyName` has a stub native entry. The Xbox has none, so binding it would be fatal there.
+- Karma's memory stats count a resized block with the size of the old block on the Xbox, which has already been freed. The port asks the new block.
+- Karma and engine messages that the Xbox passes as format strings are logged as plain text here.
+- Static mesh vertex, colour and UV streams are plain arrays. The Xbox allocates them from a second allocator (`0x430d5c`, likely memory the GPU reads) and locks them while loading.
+- `LoadMap` logs a memory watermark of 0 before and after loading. The Xbox reads a peak usage field from its allocator, which the port does not have.
+- The port's file managers keep no file statistics, so `LoadMap`'s file load stats lines show zeros. On the Xbox they come from slot `0x40` of its file manager.
+- `-SERVER` runs without a client. The Xbox always creates one, and `UGameEngine::Tick` uses it without a null check. The port checks for it before the client parts.
+- `ALevelInfo::IsSplitScreen` returns 0 when there is no client. The Xbox reads the client's viewports without a null check.
+- `AProjector::Attach` first checks a render global at `0x460af0`. The port has no render device, so it treats the global as null.
+- `MdtPartitionOutputCreateInChunk` puts the body and constraint pointer arrays before the integer arrays so they stay aligned with 8 byte pointers. The Xbox order is body starts, body sizes, bodies, constraint starts, constraint sizes, partition info, constraints.
+- `ASquad::AddVoiceLine` with a sound leaves the line's `TriggerInterval` unset on the Xbox. The port sets it to 0.
+- The BSP line trace reads the crossed node's plane before checking that a node was crossed. The port checks first.
+- `KAng3` (stay-upright constraint) and `KConstraintData` are script ints that hold pointers on the Xbox. The port types them as `MdtConstraint*`, like `KarmaData`.
+- `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
+- `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.
+- Karma's contact handling, contact culling and triangle list tests allocate their buffers on the stack on the Xbox. The port uses `TArray`s.
+- Karma's aggregate collision test leaves the fields it does not set in its per element pair and result uninitialized. The port zeroes them.
+- `ACTBot::ProcessStimulus` picks its dodge points by crossing a local vector that is never set with the up vector, so the side the bot dodges to depends on old stack contents. The port uses a zero vector, which puts both dodge points at the pawn.
+- `ACTBot::DoReload` plays the upper body reload with `BlendRate` and `bNoEvents` unset. The port sets both to 0.
+- `ANavigationPoint::GetLinkTowards` works out the unit direction to the destination and then scores each link with the unnormalized offset dotted with the end's absolute location. Kept.
+- `AActor::GetAnimRootTranslation` calls through a null mesh when the actor's mesh is not skeletal. The port does the same.
+- `KInitActorDynamics` scales the start angular velocity from unreal units to karma units like a distance. Kept.
+- The Kea solver writes the "partition" line of its input dump to file 0. The dump closes its own file, and its start returns 0 as the handle.
+- `AActor::preKarmaStep` and `preKarmaStep_skeletal` read the physics volume's `bWaterVolume` without checking the volume for null.
+- `KCheckSimError` reads `bDestroyOnSimError` through `Cast<UKarmaParams>` without a null check.
+- Kea, Karma's solver (0x18faa0 and the 0x1c5100 to 0x1ca130 region), is a C++ build with two classes: one for the per step work (vtable 0x3df324) and a block matrix (vtable 0x3df33c). Each partition's rows are packed four to a block, with each constraint's rows placed at their offset within the block, so a block lists every (constraint, body) pair that has a row in it. The matrix J M^-1 J^T plus epsilon and slip on the diagonal is factorised as a block Cholesky, with fill-in blocks taken from the end of the factor's storage. The limits are handled by an active set loop: free rows solve with w = 0 and clamped rows sit at a limit. Each pass either refactorises the free rows or, when few rows are clamped, solves a small system through cached rows of A^-1. The last 30 states of each row are kept as bits, and a repeated state ends the loop with each row set to its majority state.
+- With safe time on (`KSAFETIME`, the default), a karma actor whose aggregate parts have a safe time mode cuts its partition's step short: each part's inner ball is swept from the old to the predicted position and the earliest level or terrain hit sets the step, no shorter than the world's 0.001.
+- `ACTBot::AdjustAim` aims at a random height between `AutoAimOffset` and `EyeHeight`. With smart shot it aims at the eye when the target is behind low cover.
+- Squad members use cue 99 when a player kills themselves.
+- `APawn::PostScriptDestroyed` takes the pawn out of the iMUSE music's `mBattleBaddies`, or clears the music's player pawn. Only the Xbox audio subsystem starts iMUSE, so on the server it does nothing.
+- On a dedicated server a dying pawn that is torn off gets `LifeSpan = 1` in `Dying.BeginState`, so ragdolls are destroyed after one second.
+
+## AI natives and pathing
+
+- `AController::execMoveToward` reads its arguments and starts a latent action whose poll ends it on the next tick. The poll asks controller vtable slot 0x224, which returns true in every class. Bots move through CTGame's goals, which call `APawn::moveToward` directly.
+- `AController::execPickTarget`: a pawn just short of the best aim only counts when a trace to it is blocked. The tests look inverted, and the code keeps them.
+- `AController::LineOfSightTo` ranks the target's cylinder corners by their size in world space, then only tries the first three of the four.
+- `FPathHeap` never clears `bOpen` when a node is popped, so a cheaper path found later updates the cost without reopening the node.
+- `ASquadMarker::FillParticipants` builds a list of members on cancelable markers in a local array that nothing reads.
+- `APlayerController::SetAnchor` (0x100cd7) holds the anchor in `OccupiedNode`. Controllers that are not players do nothing.
+
+## CTGame
+
+- `FMoveMode` objects are static singletons, and `UStateAbstractAttack::CurMoveMode` holds a pointer to one even though script declares an int.
+- `ACTBot::MoveWithinRange`: the Y difference uses the pawn's own Y, so it is always zero.
+- `DoCornerStep` and `DoCornerReturn`: any direction other than 4 plays the right animation.
+- `ACTPlayer::CrossesLineOfFire` compares a squared distance with an unsquared radius, and an unnormalized dot with 0.965.
+- `UStateAbstractAttack`: `ComputeMoveMode` leaves `Excluded` unused, and `UpdateSelf` does not recheck `CurMoveMode` before `CanShoot`.
+- `ACTBot::SafeToShoot`: the target direction's normalized Z is divided by the distance again before `asin`.
+- `UGOAL_GotoSpecial::Replan`: with `bEndInCrouch` and a far goal, the crouch goal is added twice.
+- `ACTSquadNative::InitiateMarker` calls marker slot 0x1e0 and ignores the result.
+- Missing null checks kept as they are: `IncapReviveSquadLeader` (closest member), `PlayerWentBerserk` (member controllers), `UGOAL_GotoCautious::Replan` and `UStateTether::Plan` (the pawn's squad), Investigate case 6 (the instigator).
+
+## iMUSE
+
+- The library keeps a list of 0x118 byte states, one for each `USoundStreamed` loaded. A file name ending in `_ep` is an episode and `_ol` an overlay. Anything else is a state.
+- Only the Xbox audio subsystem starts it (`SetViewport` 0x7564d) and ticks it (`Update` 0x75b00). The channel helpers 0x1a6672 to 0x1a6a17 and 0x1a6cb0 read the subsystem's channels directly, so they are left undecompiled.
+- `EndBattle` with a lost battle and no lost music sets the room to none, then falls through to the room path with no room.
+
+## More CTGame
+
+- `ACTBot::DoStandingDodge`: the aim test passes when either yaw or pitch is within `MaxDodgeAngle`. The length is taken with Z, then Z is dropped without renormalizing.
+- `UStateWookieeAttack::UpdateSelf`: bit 0x200 of the maneuver mask is always set and never picked, and bit 8 is overridden by every other bit.
+- `FindBestIdleCover` tests the radius from the focus to the pawn, not to the node, so every node passes or fails together.
+- `FindClosestBactaDispenser` checks `SquadMarker` on the nav spot, not on the dispenser.
+- `UStateIdleSquad::EstimateUtility` only seeks cover when `TimeBeforeSeekingCover` is under 0.1.
+- `ACTBot::CanStep` measures the right vector with the same sign for both step directions. Only the reach comparison differs.
+- The random walk 0xf7107 crashes on a path with no end, and retries forever on a node whose paths all lead back to the previous one.
+- Missing null checks kept as they are: the weapon in `UStateSimpleAttack`, the battle droid's `UpdateSelf` and `UStateStationaryAttack::UpdateSelf`; the enemy in `UStateDroidekaAttack::OnActivate`; the instigator in `UStateTurretAttack::ProcessStimulus`.
+
+## Pawn physics and travel
+
+- `APawn::performPhysics` (`0x118cef`) is what walks a pawn. Without it pawns take the actor version and never reach `physWalking`.
+- `AController::WantsLedgeCheck` compares a squared distance against half the collision radius, not half of it squared.
+- `AActor::execAnimIsInGroup` reads the mesh instance without asking the mesh for it, so it must already exist.
+- `AActor::execGetSocketBoneName` keeps looping after a match, so the last matching alias wins. A miss leaves the result untouched.
+- The Xbox's `execMoveToward` drops its arguments. CTGame's goals do the moving through `0x102a24`. The latent action only waits on `ACTBot`'s scripted goals (slot `0x224`).
+- A bot sent through a door calls `WaitForMover` from script and waits with `bPreparingMove` set until the mover finishes. A door in `TriggerControl` holds it there until the level's trigger fires.
+- `UObject::CacheDrivers` reads each `.int` file's `[Public]` section. `Core.*` files with an extension other than `.dll`, `.u` or `.ilk` are registered as languages.
+- `startSwimming` takes its vectors by reference. `physWalking` and `physSpider` pass `Velocity` itself as the old velocity, so `Velocity * 2 - OldVelocity` leaves it unchanged for them.
+- `findWaterLine` returns without popping its memory mark when it finds water or hits world geometry.
+- On GEO_01B, `Commando40Delta0` and `GeonosianWarrior1` are saved in the map with physics 12 (root motion). No code sets it. Every scripted controller on the map starts in `ACTION_WaitForEvent`. Firing `levelstart` by hand ran bot 0's sequence to `DoorTo40Destroyed`; firing that ran it on to `ACTION_TurnTowardPlayer`, which sets physics 1 first and then waits for a player. `Checkpoint` loops in `Saving` until there is a local player pawn. So on a server with no player, the bots wait for events that a player would cause.
