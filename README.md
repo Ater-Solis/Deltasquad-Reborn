@@ -24,6 +24,7 @@ This is the `portvita` branch, the PlayStation Vita port. The branch is built on
 | `portmain` | All code changes made to the game to make it playable, with the macOS backend (Metal renderer). If you want to fork the project, this is most likely the branch to start from. |
 | `portvita` | The PlayStation Vita port, built on `portmain`. |
 | `portmac` | The original macOS port branch that `portmain` was made from. |
+| `portgxm` | The PlayStation Vita port, built on `portvita`. |
 
 The other branches (`actor`, `arrays`, `dk`, `karma`, `loadmap`, `meshanim`, `qhull`) are earlier decompilation work and are already merged into `main`.
 
@@ -106,7 +107,7 @@ The port's `VitaPort.ini` is built into the vpk (`app0:System/VitaPort.ini`), no
 ### Known issues
 
 - The brightness option does nothing.
-- Frame rate is below 30 FPS in some places: near explosions and large particle effects, and in wide outdoor areas such as the Geonosis trenches (dips to the mid-teens).
+- Frame rate is below 30 FPS in some places: near explosions and large particle effects, and in wide outdoor areas such as the Geonosis trenches (dips to the low twenties).
 - Lightmap and shadow artifacts remain on some surfaces, mainly in the prologue and on ceilings and crates, and the BSP walls of the first Geonosis tunnel can flicker as if a light is switching.
 - The rappelling rope (GEO_01A start and Sun Fac's room) does not draw, and the briefing hologram can be missing at the start of the GEO_01 briefing.
 - Autosaves can stall the game for up to about half a second, and level loads are long.
